@@ -1,14 +1,40 @@
 import { LucideIcon } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { subscribeSensorData } from '../services/realtimeDbService';
+import type { SensorData } from '../services/realtimeDbService';
 
 interface SensorCardProps {
+  sensorId: string;
   icon: LucideIcon;
   label: string;
-  value: number | string;
+  sensorType: 'temperature' | 'humidity' | 'soilMoisture';
   unit: string;
   color: string;
+  onError?: (error: Error) => void;
 }
 
-export function SensorCard({ icon: Icon, label, value, unit, color }: SensorCardProps) {
+export function SensorCard({ 
+  sensorId, 
+  icon: Icon, 
+  label, 
+  sensorType, 
+  unit, 
+  color,
+  onError 
+}: SensorCardProps) {
+  const [sensorData, setSensorData] = useState<SensorData | null>(null);
+
+  useEffect(() => {
+    // Subscribe to sensor data changes
+    const unsubscribe = subscribeSensorData(sensorId, (data) => {
+      setSensorData(data);
+    });
+
+    // Cleanup subscription when component unmounts
+    return () => unsubscribe();
+  }, [sensorId]);
+
+  const value = sensorData ? sensorData[sensorType] ?? '--' : '--';
   return (
     <div className="bg-white rounded-2xl p-6 shadow-lg hover:shadow-xl transition-all duration-300 border border-gray-100">
       <div className="flex items-start justify-between">
