@@ -1,11 +1,11 @@
 import { Activity, ArrowDownCircle, ArrowUpCircle } from 'lucide-react';
-import { PumpHistory } from '../types/garden';
+import type { PumpHistoryEntry } from '../types/garden';
 
 interface HistoryPanelProps {
-  history: PumpHistory[];
+  entries: PumpHistoryEntry[];
 }
 
-export function HistoryPanel({ history }: HistoryPanelProps) {
+export function HistoryPanel({ entries }: HistoryPanelProps) {
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
     return new Intl.DateTimeFormat('en-US', {
@@ -40,13 +40,13 @@ export function HistoryPanel({ history }: HistoryPanelProps) {
       </div>
 
       <div className="space-y-3 max-h-96 overflow-y-auto">
-        {history.length === 0 ? (
+        {entries.length === 0 ? (
           <div className="text-center py-8 text-gray-500">
             <Activity className="w-12 h-12 mx-auto mb-2 opacity-50" />
             <p>No activity recorded yet</p>
           </div>
         ) : (
-          history.map((entry) => (
+          entries.map((entry: PumpHistoryEntry) => (
             <div
               key={entry.id}
               className="flex items-center gap-4 p-4 bg-gray-50 rounded-xl hover:bg-gray-100 transition-colors"

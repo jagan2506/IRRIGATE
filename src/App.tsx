@@ -5,63 +5,64 @@ import { PumpControl } from './components/PumpControl';
 import { ScheduleManager } from './components/ScheduleManager';
 import { HistoryPanel } from './components/HistoryPanel';
 import { gardenService } from './services/gardenService';
-import { SensorReading, PumpStatus, PumpHistory, PumpSchedule } from './types/garden';
+import type { SensorData, PumpData, PumpHistoryEntry } from './services/gardenService';
+import type { PumpSchedule } from './types/garden';
 
 function App() {
-  const [sensorData, setSensorData] = useState<SensorReading | null>(null);
-  const [pumpStatus, setPumpStatus] = useState<PumpStatus | null>(null);
-  const [history, setHistory] = useState<PumpHistory[]>([]);
+  const [sensorData, setSensorData] = useState<SensorData | null>(null);
+  const [pumpData, setPumpData] = useState<PumpData | null>(null);
+  const [history, setHistory] = useState<PumpHistoryEntry[]>([]);
   const [schedules, setSchedules] = useState<PumpSchedule[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
     loadInitialData();
-    setupSubscriptions();
+    const unsubscribeFunctions = setupSubscriptions();
+    return () => {
+      // Cleanup subscriptions when component unmounts
+      unsubscribeFunctions.forEach(fn => fn());
+    };
   }, []);
 
   const loadInitialData = async () => {
     try {
-      const [sensorReading, status, pumpHistory, pumpSchedules] = await Promise.all([
-        gardenService.getLatestSensorReading(),
-        gardenService.getPumpStatus(),
-        gardenService.getPumpHistory(),
-        gardenService.getSchedules()
+      // Initialize database if needed
+      await gardenService.initializeGardenData();
+      
+      // Get initial data
+      const [sensor, pump] = await Promise.all([
+        gardenService.getLatestSensorData('sensor1'),
+        gardenService.getPumpData('pump1')
       ]);
 
-      setSensorData(sensorReading);
-      setPumpStatus(status);
-      setHistory(pumpHistory);
-      setSchedules(pumpSchedules);
+      setSensorData(sensor);
+      setPumpData(pump);
+      setIsLoading(false);
     } catch (error) {
       console.error('Error loading data:', error);
-    } finally {
       setIsLoading(false);
     }
   };
 
   const setupSubscriptions = () => {
-    const sensorChannel = gardenService.subscribeSensorReadings((reading) => {
-      setSensorData(reading);
+    const unsubscribeSensor = gardenService.subscribeSensorData('sensor1', (data) => {
+      setSensorData(data);
     });
 
-    const statusChannel = gardenService.subscribePumpStatus((status) => {
-      setPumpStatus(status);
+    const unsubscribePump = gardenService.subscribePumpData('pump1', (data) => {
+      setPumpData(data);
     });
 
-    const historyChannel = gardenService.subscribePumpHistory((entry) => {
+    const unsubscribeHistory = gardenService.subscribePumpHistory('pump1', (entry) => {
       setHistory((prev) => [entry, ...prev].slice(0, 20));
     });
 
-    return () => {
-      sensorChannel.unsubscribe();
-      statusChannel.unsubscribe();
-      historyChannel.unsubscribe();
-    };
+    return [unsubscribeSensor, unsubscribePump, unsubscribeHistory];
   };
 
   const handlePumpToggle = async (isOn: boolean) => {
     try {
-      await gardenService.togglePumpManually(isOn);
+      await gardenService.togglePump('pump1', isOn);
     } catch (error) {
       console.error('Error toggling pump:', error);
     }
@@ -69,7 +70,7 @@ function App() {
 
   const handleModeChange = async (mode: 'automatic' | 'manual') => {
     try {
-      await gardenService.switchMode(mode);
+      await gardenService.updatePumpMode('pump1', mode);
     } catch (error) {
       console.error('Error switching mode:', error);
     }
@@ -77,9 +78,15 @@ function App() {
 
   const handleAddSchedule = async (dayOfWeek: number, time: string, duration: number) => {
     try {
-      await gardenService.addSchedule(dayOfWeek, time, duration);
-      const updatedSchedules = await gardenService.getSchedules();
-      setSchedules(updatedSchedules);
+
+      await gardenService.updatePumpSchedule('pump1', {
+        enabled: true,
+        times: [{
+          hour: parseInt(time.split(':')[0]),
+          minute: parseInt(time.split(':')[1]),
+          duration: duration * 60 // Convert to seconds
+        }]
+      });
     } catch (error) {
       console.error('Error adding schedule:', error);
     }
@@ -87,8 +94,10 @@ function App() {
 
   const handleDeleteSchedule = async (id: string) => {
     try {
-      await gardenService.deleteSchedule(id);
-      setSchedules((prev) => prev.filter((s) => s.id !== id));
+      await gardenService.updatePumpSchedule('pump1', {
+        enabled: false,
+        times: []
+      });
     } catch (error) {
       console.error('Error deleting schedule:', error);
     }
@@ -96,10 +105,13 @@ function App() {
 
   const handleToggleSchedule = async (id: string, isActive: boolean) => {
     try {
-      await gardenService.toggleSchedule(id, isActive);
-      setSchedules((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, is_active: isActive } : s))
-      );
+      const data = await gardenService.getPumpData('pump1');
+      if (data?.schedule) {
+        await gardenService.updatePumpSchedule('pump1', {
+          ...data.schedule,
+          enabled: isActive
+        });
+      }
     } catch (error) {
       console.error('Error toggling schedule:', error);
     }
@@ -135,21 +147,21 @@ function App() {
           <SensorCard
             icon={Droplets}
             label="Soil Moisture"
-            value={sensorData?.soil_moisture.toFixed(1) || '--'}
+            value={sensorData?.soilMoisture?.toFixed(1) || '--'}
             unit="%"
             color="bg-blue-500"
           />
           <SensorCard
             icon={Thermometer}
             label="Temperature"
-            value={sensorData?.temperature.toFixed(1) || '--'}
+            value={sensorData?.temperature?.toFixed(1) || '--'}
             unit="°C"
             color="bg-orange-500"
           />
           <SensorCard
             icon={Wind}
             label="Humidity"
-            value={sensorData?.humidity.toFixed(1) || '--'}
+            value={sensorData?.humidity?.toFixed(1) || '--'}
             unit="%"
             color="bg-cyan-500"
           />
@@ -157,8 +169,8 @@ function App() {
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
           <PumpControl
-            isOn={pumpStatus?.is_on || false}
-            mode={pumpStatus?.mode || 'automatic'}
+            isOn={pumpData?.isRunning || false}
+            mode={pumpData?.mode || 'automatic'}
             onToggle={handlePumpToggle}
             onModeChange={handleModeChange}
           />
@@ -170,7 +182,7 @@ function App() {
           />
         </div>
 
-        <HistoryPanel history={history} />
+        <HistoryPanel entries={history} />
       </div>
     </div>
   );

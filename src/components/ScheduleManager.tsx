@@ -19,6 +19,10 @@ export function ScheduleManager({ schedules, onAdd, onDelete, onToggle }: Schedu
     e.preventDefault();
     await onAdd(selectedDay, selectedTime, duration);
     setShowForm(false);
+    resetForm();
+  };
+
+  const resetForm = () => {
     setSelectedDay(0);
     setSelectedTime('08:00');
     setDuration(5);

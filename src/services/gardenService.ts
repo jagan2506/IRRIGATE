@@ -1,170 +1,200 @@
-import { supabase } from '../lib/supabase';
-import { SensorReading, PumpStatus, PumpHistory, PumpSchedule } from '../types/garden';
+import { ref, set, get, push, onValue, off } from 'firebase/database';
+import { realtimeDb } from '../lib/firebase';
+
+export interface SensorData {
+  temperature: number;
+  humidity: number;
+  soilMoisture: number;
+  timestamp: number;
+  history?: {
+    [key: string]: {
+      temperature: number;
+      humidity: number;
+      soilMoisture: number;
+    };
+  };
+}
+
+export interface PumpData {
+  isRunning: boolean;
+  mode: 'automatic' | 'manual';
+  lastActivated?: number;
+  duration?: number;
+  schedule?: {
+    enabled: boolean;
+    times: Array<{
+      hour: number;
+      minute: number;
+      duration: number;
+    }>;
+  };
+}
+
+export interface PumpHistoryEntry {
+  action: 'ON' | 'OFF';
+  timestamp: number;
+  trigger: 'manual' | 'automatic' | 'scheduled';
+  soilMoisture?: number;
+}
 
 export const gardenService = {
-  async getLatestSensorReading(): Promise<SensorReading | null> {
-    const { data, error } = await supabase
-      .from('sensor_readings')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (error) throw error;
-    return data;
-  },
-
-  async getPumpStatus(): Promise<PumpStatus | null> {
-    const { data, error } = await supabase
-      .from('pump_status')
-      .select('*')
-      .limit(1)
-      .maybeSingle();
-
-    if (error) throw error;
-    return data;
-  },
-
-  async updatePumpStatus(isOn: boolean, mode: 'automatic' | 'manual'): Promise<void> {
-    const currentStatus = await this.getPumpStatus();
-
-    if (!currentStatus) {
-      const { error: insertError } = await supabase
-        .from('pump_status')
-        .insert({ is_on: isOn, mode, updated_at: new Date().toISOString() });
-
-      if (insertError) throw insertError;
-    } else {
-      const { error: updateError } = await supabase
-        .from('pump_status')
-        .update({ is_on: isOn, mode, updated_at: new Date().toISOString() })
-        .eq('id', currentStatus.id);
-
-      if (updateError) throw updateError;
+  // Sensor Operations
+  async getLatestSensorData(sensorId: string): Promise<SensorData | null> {
+    try {
+      const sensorRef = ref(realtimeDb, `sensors/${sensorId}`);
+      const snapshot = await get(sensorRef);
+      return snapshot.val();
+    } catch (error) {
+      console.error('Error getting sensor data:', error);
+      throw error;
     }
-
-    const latestReading = await this.getLatestSensorReading();
-    await this.addPumpHistory(
-      isOn ? 'ON' : 'OFF',
-      mode === 'manual' ? 'manual' : 'automatic',
-      latestReading?.soil_moisture || null
-    );
   },
 
-  async togglePumpManually(isOn: boolean): Promise<void> {
-    const currentStatus = await this.getPumpStatus();
-    await this.updatePumpStatus(isOn, currentStatus?.mode || 'manual');
+  subscribeSensorData(sensorId: string, callback: (data: SensorData) => void) {
+    const sensorRef = ref(realtimeDb, `sensors/${sensorId}`);
+    onValue(sensorRef, (snapshot) => {
+      callback(snapshot.val());
+    });
+    return () => off(sensorRef);
   },
 
-  async switchMode(mode: 'automatic' | 'manual'): Promise<void> {
-    const currentStatus = await this.getPumpStatus();
-    await this.updatePumpStatus(currentStatus?.is_on || false, mode);
+  // Pump Operations
+  async getPumpData(pumpId: string): Promise<PumpData | null> {
+    try {
+      const pumpRef = ref(realtimeDb, `pumps/${pumpId}`);
+      const snapshot = await get(pumpRef);
+      return snapshot.val();
+    } catch (error) {
+      console.error('Error getting pump data:', error);
+      throw error;
+    }
   },
 
-  async addPumpHistory(
-    action: 'ON' | 'OFF',
-    trigger: 'manual' | 'automatic' | 'scheduled',
-    soilMoisture: number | null
-  ): Promise<void> {
-    const { error } = await supabase
-      .from('pump_history')
-      .insert({
-        action,
-        trigger,
-        soil_moisture: soilMoisture,
-        created_at: new Date().toISOString()
+  async updatePumpData(pumpId: string, data: Partial<PumpData>): Promise<void> {
+    try {
+      const pumpRef = ref(realtimeDb, `pumps/${pumpId}`);
+      const currentData = await this.getPumpData(pumpId);
+      await set(pumpRef, { ...currentData, ...data });
+    } catch (error) {
+      console.error('Error updating pump data:', error);
+      throw error;
+    }
+  },
+
+  async togglePump(pumpId: string, isRunning: boolean): Promise<void> {
+    try {
+      await this.updatePumpData(pumpId, {
+        isRunning,
+        lastActivated: isRunning ? Date.now() : undefined
       });
 
-    if (error) throw error;
-  },
-
-  async getPumpHistory(limit: number = 20): Promise<PumpHistory[]> {
-    const { data, error } = await supabase
-      .from('pump_history')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(limit);
-
-    if (error) throw error;
-    return data || [];
-  },
-
-  async getSchedules(): Promise<PumpSchedule[]> {
-    const { data, error } = await supabase
-      .from('pump_schedules')
-      .select('*')
-      .order('day_of_week', { ascending: true })
-      .order('time', { ascending: true });
-
-    if (error) throw error;
-    return data || [];
-  },
-
-  async addSchedule(
-    dayOfWeek: number,
-    time: string,
-    durationMinutes: number
-  ): Promise<void> {
-    const { error } = await supabase
-      .from('pump_schedules')
-      .insert({
-        day_of_week: dayOfWeek,
-        time,
-        duration_minutes: durationMinutes,
-        is_active: true
+      // Add to history
+      const historyRef = ref(realtimeDb, `pump_history/${pumpId}`);
+      const sensorData = await this.getLatestSensorData('sensor1');
+      
+      await push(historyRef, {
+        action: isRunning ? 'ON' : 'OFF',
+        timestamp: Date.now(),
+        trigger: 'manual',
+        soilMoisture: sensorData?.soilMoisture
       });
-
-    if (error) throw error;
+    } catch (error) {
+      console.error('Error toggling pump:', error);
+      throw error;
+    }
   },
 
-  async deleteSchedule(id: string): Promise<void> {
-    const { error } = await supabase
-      .from('pump_schedules')
-      .delete()
-      .eq('id', id);
-
-    if (error) throw error;
+  async updatePumpMode(pumpId: string, mode: 'automatic' | 'manual'): Promise<void> {
+    try {
+      await this.updatePumpData(pumpId, { mode });
+    } catch (error) {
+      console.error('Error updating pump mode:', error);
+      throw error;
+    }
   },
 
-  async toggleSchedule(id: string, isActive: boolean): Promise<void> {
-    const { error } = await supabase
-      .from('pump_schedules')
-      .update({ is_active: isActive })
-      .eq('id', id);
-
-    if (error) throw error;
+  // Schedule Operations
+  async updatePumpSchedule(pumpId: string, schedule: PumpData['schedule']): Promise<void> {
+    try {
+      await this.updatePumpData(pumpId, { schedule });
+    } catch (error) {
+      console.error('Error updating pump schedule:', error);
+      throw error;
+    }
   },
 
-  subscribeSensorReadings(callback: (reading: SensorReading) => void) {
-    return supabase
-      .channel('sensor_readings_changes')
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'sensor_readings' },
-        (payload) => callback(payload.new as SensorReading)
-      )
-      .subscribe();
+  subscribePumpData(pumpId: string, callback: (data: PumpData) => void) {
+    const pumpRef = ref(realtimeDb, `pumps/${pumpId}`);
+    onValue(pumpRef, (snapshot) => {
+      callback(snapshot.val());
+    });
+    return () => off(pumpRef);
   },
 
-  subscribePumpStatus(callback: (status: PumpStatus) => void) {
-    return supabase
-      .channel('pump_status_changes')
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'pump_status' },
-        (payload) => callback(payload.new as PumpStatus)
-      )
-      .subscribe();
+  subscribePumpHistory(pumpId: string, callback: (history: PumpHistoryEntry) => void) {
+    const historyRef = ref(realtimeDb, `pump_history/${pumpId}`);
+    onValue(historyRef, (snapshot) => {
+      const history = snapshot.val();
+      if (history) {
+        // Get the latest entry
+        const entries = Object.values(history);
+        callback(entries[entries.length - 1] as PumpHistoryEntry);
+      }
+    });
+    return () => off(historyRef);
   },
 
-  subscribePumpHistory(callback: (history: PumpHistory) => void) {
-    return supabase
-      .channel('pump_history_changes')
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'pump_history' },
-        (payload) => callback(payload.new as PumpHistory)
-      )
-      .subscribe();
+  // Initialize garden data
+  async initializeGardenData(): Promise<void> {
+    try {
+      const initialData = {
+        sensors: {
+          sensor1: {
+            temperature: 25,
+            humidity: 60,
+            soilMoisture: 45,
+            timestamp: Date.now(),
+            history: {
+              [Date.now()]: {
+                temperature: 25,
+                humidity: 60,
+                soilMoisture: 45
+              }
+            }
+          }
+        },
+        pumps: {
+          pump1: {
+            isRunning: false,
+            mode: 'manual',
+            lastActivated: null,
+            duration: 0,
+            schedule: {
+              enabled: false,
+              times: [
+                {
+                  hour: 6,
+                  minute: 0,
+                  duration: 300 // 5 minutes
+                },
+                {
+                  hour: 18,
+                  minute: 0,
+                  duration: 300
+                }
+              ]
+            }
+          }
+        },
+        pump_history: {}
+      };
+
+      const dbRef = ref(realtimeDb);
+      await set(dbRef, initialData);
+      console.log('Database initialized successfully');
+    } catch (error) {
+      console.error('Error initializing database:', error);
+      throw error;
+    }
   }
 };
